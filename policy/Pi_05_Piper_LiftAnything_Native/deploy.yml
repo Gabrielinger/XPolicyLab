@@ -1,0 +1,11 @@
+policy_name: Pi_05_Piper_LiftAnything_Native
+protocol: ws
+host: localhost
+port: 6000
+task_name: general_pickup_single
+env_cfg_type: piper_single
+action_type: joint
+eval_batch: false
+seed: 0
+policy_uv_env_path: ../../../../openpi-pi05-pickcube
+train_config_name: pi05_piper_liftanything_e500
