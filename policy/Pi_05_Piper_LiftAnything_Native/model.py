@@ -7,14 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-
-from openpi.policies import piper_liftcube_policy
-from openpi.policies import policy_config
+from openpi.policies import piper_liftcube_policy, policy_config
 from openpi.shared import normalize
 from openpi.training import config as training_config
 
 from XPolicyLab.model_template import ModelTemplate
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
+from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 _POLICY_DIR = Path(__file__).resolve().parent
 _EXPECTED_CONFIG = "pi05_piper_liftanything_e500"
@@ -67,16 +66,35 @@ def _image(observation: dict[str, Any], camera: str) -> np.ndarray:
     return np.ascontiguousarray(image)
 
 
-def _encode_observation(observation: dict[str, Any]) -> dict[str, Any]:
+def _resolve_action_dims(env_cfg_type: str) -> tuple[int, int]:
+    action_dims = get_robot_action_dim_info(env_cfg_type)
+    arm_dims = action_dims.get("arm_dim")
+    ee_dims = action_dims.get("ee_dim")
+    if not isinstance(arm_dims, list) or len(arm_dims) != 1:
+        raise ValueError(f"PIPER policy requires one arm dimension, got {arm_dims}")
+    if not isinstance(ee_dims, list) or len(ee_dims) != 1:
+        raise ValueError(f"PIPER policy requires one gripper dimension, got {ee_dims}")
+
+    arm_dim = int(arm_dims[0])
+    ee_dim = int(ee_dims[0])
+    expected_arm_dim = int(np.asarray(piper_liftcube_policy.ARM_LOWER).shape[0])
+    if arm_dim != expected_arm_dim or ee_dim != 1:
+        raise ValueError(
+            f"PIPER action dimensions must be arm={expected_arm_dim}, gripper=1; got arm={arm_dim}, gripper={ee_dim}"
+        )
+    return arm_dim, ee_dim
+
+
+def _encode_observation(observation: dict[str, Any], *, arm_dim: int, ee_dim: int) -> dict[str, Any]:
     state = observation.get("state")
     if not isinstance(state, dict):
         raise KeyError("RoboDojo observation is missing state")
     if "arm_joint_state" not in state or "ee_joint_state" not in state:
         raise KeyError("RoboDojo single-arm state requires arm_joint_state and ee_joint_state")
-    arm = _finite_vector(state["arm_joint_state"], name="PIPER arm state", size=6)
+    arm = _finite_vector(state["arm_joint_state"], name="PIPER arm state", size=arm_dim)
     if np.any(arm < piper_liftcube_policy.ARM_LOWER) or np.any(arm > piper_liftcube_policy.ARM_UPPER):
         raise ValueError("PIPER arm state is outside joint limits")
-    gripper = _finite_vector(state["ee_joint_state"], name="PIPER gripper state", size=1)
+    gripper = _finite_vector(state["ee_joint_state"], name="PIPER gripper state", size=ee_dim)
     if gripper[0] < 0.0 or gripper[0] > 1.0:
         raise ValueError(f"PIPER gripper state must be normalized to [0, 1], got {float(gripper[0])}")
 
@@ -88,33 +106,34 @@ def _encode_observation(observation: dict[str, Any]) -> dict[str, Any]:
         "observation/images/front": _image(observation, "cam_head"),
         "observation/images/wrist": _image(observation, "cam_wrist"),
         "observation/images/side": _image(observation, "cam_side"),
-        "observation/state": np.concatenate(
-            [arm, gripper * piper_liftcube_policy.GRIPPER_STATE_MAX]
-        ).astype(np.float32),
+        "observation/state": np.concatenate([arm, gripper * piper_liftcube_policy.GRIPPER_STATE_MAX]).astype(
+            np.float32
+        ),
         "prompt": prompt,
     }
 
 
-def _decode_actions(value: object) -> list[dict[str, np.ndarray]]:
+def _decode_actions(value: object, *, arm_dim: int, ee_dim: int) -> list[dict[str, np.ndarray]]:
     actions = np.asarray(value)
-    if actions.shape != (_ACTION_HORIZON, 7):
-        raise ValueError(f"PIPER action chunk must have shape ({_ACTION_HORIZON}, 7), got {actions.shape}")
+    expected_shape = (_ACTION_HORIZON, arm_dim + ee_dim)
+    if actions.shape != expected_shape:
+        raise ValueError(f"PIPER action chunk must have shape {expected_shape}, got {actions.shape}")
     if not np.issubdtype(actions.dtype, np.number) or not np.all(np.isfinite(actions)):
         raise ValueError("PIPER action chunk must contain finite numeric values")
-    if np.any(actions[:, :6] < piper_liftcube_policy.ARM_LOWER) or np.any(
-        actions[:, :6] > piper_liftcube_policy.ARM_UPPER
+    if np.any(actions[:, :arm_dim] < piper_liftcube_policy.ARM_LOWER) or np.any(
+        actions[:, :arm_dim] > piper_liftcube_policy.ARM_UPPER
     ):
         raise ValueError("PIPER action chunk exceeds PIPER joint limits")
-    if np.any(actions[:, 6] < -1.0) or np.any(actions[:, 6] > 1.0):
+    if np.any(actions[:, arm_dim:] < -1.0) or np.any(actions[:, arm_dim:] > 1.0):
         raise ValueError("PIPER gripper actions must be in [-1, 1]")
 
     return [
         {
             # Native PIPER: the six arm targets are passed through unchanged.
-            "arm_joint_state": action[:6].astype(np.float32, copy=True),
+            "arm_joint_state": action[:arm_dim].astype(np.float32, copy=True),
             # RoboDojo's single-arm gripper protocol is [0, 1], whereas the
             # OpenPI PIPER output transform emits [-1, 1].
-            "ee_joint_state": np.array([(float(action[6]) + 1.0) / 2.0], dtype=np.float32),
+            "ee_joint_state": ((action[arm_dim:] + 1.0) / 2.0).astype(np.float32, copy=True),
         }
         for action in actions
     ]
@@ -130,6 +149,8 @@ class Model(ModelTemplate):
             raise ValueError("This policy only supports joint actions")
         if bool(model_cfg.get("eval_batch", False)):
             raise ValueError("This policy is locked to eval_batch=false")
+
+        self._arm_dim, self._ee_dim = _resolve_action_dims(model_cfg["env_cfg_type"])
 
         checkpoint = resolve_checkpoint_root(
             model_cfg,
@@ -170,7 +191,7 @@ class Model(ModelTemplate):
         self._inference_index = 0
 
     def update_obs(self, obs):
-        self._observation = _encode_observation(obs)
+        self._observation = _encode_observation(obs, arm_dim=self._arm_dim, ee_dim=self._ee_dim)
 
     def update_obs_batch(self, obs_list):
         if len(obs_list) != 1:
@@ -184,7 +205,7 @@ class Model(ModelTemplate):
             raise RuntimeError("update_obs must be called before get_action")
         noise = self._rng.standard_normal((_ACTION_HORIZON, 32), dtype=np.float32)
         response = self.policy.infer(self._observation, noise=noise)
-        actions = _decode_actions(response["actions"])
+        actions = _decode_actions(response["actions"], arm_dim=self._arm_dim, ee_dim=self._ee_dim)
         print(
             json.dumps(
                 {
