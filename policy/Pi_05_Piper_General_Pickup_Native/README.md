@@ -2,7 +2,7 @@
 
 **Contributor:** Winking | **Paper:** π0.5 | **arXiv:** Not specified | **Original code:** sibling `openpi-pi05-pickcube` checkout
 
-This eval-only adapter runs the recovery13 General Pickup fine-tuned
+This adapter trains and runs the recovery13 General Pickup fine-tuned
 `pi05_piper_general_pickup_smoke` checkpoint on RoboDojo
 `general_pickup_single`. It supports `env_cfg_type=piper_single`,
 `action_type=joint`, one environment, and native three-camera RGB observations.
@@ -20,27 +20,29 @@ POLICY_UV_ENV=/tmp/openpi-general-pickup-uv bash install.sh
 
 ## Data Processing
 
-Data conversion is implemented in the sibling OpenPI checkout rather than duplicated here:
+Set the source collections and destination dataset, then use the standard adapter entry point. Multiple collection directories are comma-separated; partial `expert_data_num` conversion is rejected so a training set cannot be silently truncated.
 
 ```bash
-cd ../../../../openpi-pi05-pickcube
-uv run scripts/convert_piper_general_pickup_to_lerobot.py \
-  --collection-dirs /path/to/general_pickup_collection \
-  --dataset-root /path/to/HF_LEROBOT_HOME/tianwenqing/pi05_piper_general_pickup
+cd XPolicyLab/policy/Pi_05_Piper_General_Pickup_Native
+GENERAL_PICKUP_COLLECTION_DIRS=/path/to/reset_collection,/path/to/recovery_collection \
+GENERAL_PICKUP_DATASET_ROOT=/path/to/HF_LEROBOT_HOME/tianwenqing/pi05_piper_general_pickup \
+bash process_data.sh RoboDojo general_pickup piper_single joint
 ```
 
-The converter accepts only robustly successful trajectories and preserves the episode-specific target prompt.
+The wrapper delegates to the sibling OpenPI checkout. Override its location with `OPENPI_ROOT`; the converter accepts only robustly successful trajectories and preserves the episode-specific target prompt.
 
 ## Training
 
-Training is implemented in the sibling OpenPI checkout:
+Compute normalization statistics in the sibling OpenPI uv project, then launch training through the standard adapter entry point:
 
 ```bash
 cd ../../../../openpi-pi05-pickcube
 uv run scripts/compute_norm_stats.py --config-name pi05_piper_general_pickup_smoke
-XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py \
-  pi05_piper_general_pickup_smoke --exp-name general_pickup --overwrite
+cd ../XPolicyLab/policy/Pi_05_Piper_General_Pickup_Native
+bash train.sh RoboDojo general_pickup piper_single joint 0 0,1,2,3,4,5,6,7
 ```
+
+`OPENPI_ROOT` overrides the sibling checkout, `OPENPI_FSDP_DEVICES` overrides the derived FSDP device count, and `OPENPI_LOCAL_CACHE_ROOT` relocates host-local Hugging Face/JAX caches.
 
 The checkpoint passed to evaluation must contain:
 
@@ -58,10 +60,10 @@ targets; the recovery set adds closed-loop corrections from multiple layouts.
 It is pinned to
 params tree SHA-256
 `f1fe256d6376fea44759668ccdf4ef78a08df8c8760fa773671ee050347a0ea3`
-and norm-stats path SHA-256
+and norm-stats file-content SHA-256
 `42663f5dac9dd084db021ff5c8cddf5bb770772328eee892bbb78d25ed5431ce`.
-These hashes use OpenPI's deterministic path-aware hashing contract, not a raw
-single-file digest.
+The params tree uses OpenPI's deterministic path-aware hashing contract; the
+normalization JSON uses its raw file-content digest.
 
 `deploy.yml` records `train_config_name: pi05_piper_general_pickup_smoke` for provenance; `model.py` independently pins the same config and both artifact hashes.
 
