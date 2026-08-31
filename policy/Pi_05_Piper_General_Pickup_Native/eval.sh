@@ -38,3 +38,5 @@ bash "${SCRIPT_DIR}/setup_eval_env_client.sh" \
     "${bench_name}" "${task_name}" "${ckpt_name}" "${env_cfg_type}" \
     "${action_type}" "${seed}" "${env_gpu_id}" "${eval_env_conda_env}" \
     "${additional_info}" "${policy_server_port}" "${policy_server_ip}"
+
+echo "[MAIN] eval finished"
