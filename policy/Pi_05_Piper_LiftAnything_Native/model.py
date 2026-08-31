@@ -21,6 +21,8 @@ _EXPECTED_PARAMS_SHA256 = "b54a1a71b090b3734e89422a16a86c8369479cef7276035897de8
 _EXPECTED_NORM_SHA256 = "dd31ac6cdd38e948d545bcdd2eb5897d7dbe384be99ea26362049e22dd4e6018"
 _ASSET_ID = "tianwenqing/pi05_piper_liftanything"
 _ACTION_HORIZON = 16
+_NORM_HASH_PATH_AWARE = "path-aware"
+_NORM_HASH_FILE_CONTENT = "file-content"
 
 
 def _sha256_path(path: Path) -> str:
@@ -40,6 +42,26 @@ def _sha256_path(path: Path) -> str:
             while chunk := source.read(1024 * 1024):
                 digest.update(chunk)
     return digest.hexdigest()
+
+
+def _sha256_file_content(path: Path) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    if path.is_symlink():
+        raise ValueError(f"Refusing to hash symlink: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _hash_norm_stats(path: Path, *, mode: str) -> str:
+    if mode == _NORM_HASH_PATH_AWARE:
+        return _sha256_path(path)
+    if mode == _NORM_HASH_FILE_CONTENT:
+        return _sha256_file_content(path)
+    raise ValueError(f"Unsupported norm hash mode: {mode}")
 
 
 def _finite_vector(value: object, *, name: str, size: int) -> np.ndarray:
@@ -140,6 +162,13 @@ def _decode_actions(value: object, *, arm_dim: int, ee_dim: int) -> list[dict[st
 
 
 class Model(ModelTemplate):
+    POLICY_DIR = _POLICY_DIR
+    EXPECTED_CONFIG = _EXPECTED_CONFIG
+    EXPECTED_PARAMS_SHA256 = _EXPECTED_PARAMS_SHA256
+    EXPECTED_NORM_SHA256 = _EXPECTED_NORM_SHA256
+    ASSET_ID = _ASSET_ID
+    NORM_HASH_MODE = _NORM_HASH_PATH_AWARE
+
     def __init__(self, model_cfg: dict[str, Any]):
         if model_cfg.get("task_name") != "general_pickup_single":
             raise ValueError("This policy only supports task_name=general_pickup_single")
@@ -154,20 +183,20 @@ class Model(ModelTemplate):
 
         checkpoint = resolve_checkpoint_root(
             model_cfg,
-            _POLICY_DIR / "checkpoints",
-            policy_dir=_POLICY_DIR,
+            self.POLICY_DIR / "checkpoints",
+            policy_dir=self.POLICY_DIR,
         )
         params_path = checkpoint / "params"
-        norm_dir = checkpoint / "assets" / _ASSET_ID
+        norm_dir = checkpoint / "assets" / self.ASSET_ID
         norm_path = norm_dir / "norm_stats.json"
         params_sha = _sha256_path(params_path)
-        norm_sha = _sha256_path(norm_path)
-        if params_sha != _EXPECTED_PARAMS_SHA256:
+        norm_sha = _hash_norm_stats(norm_path, mode=self.NORM_HASH_MODE)
+        if params_sha != self.EXPECTED_PARAMS_SHA256:
             raise ValueError(f"checkpoint params SHA256 mismatch: {params_sha}")
-        if norm_sha != _EXPECTED_NORM_SHA256:
+        if norm_sha != self.EXPECTED_NORM_SHA256:
             raise ValueError(f"norm_stats SHA256 mismatch: {norm_sha}")
 
-        config = training_config.get_config(_EXPECTED_CONFIG)
+        config = training_config.get_config(self.EXPECTED_CONFIG)
         config = dataclasses.replace(
             config,
             data=dataclasses.replace(config.data, expected_prompt=None),

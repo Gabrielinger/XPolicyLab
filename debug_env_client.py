@@ -14,6 +14,13 @@ class TestEnv:
         self.deploy_cfg = deploy_cfg
         self.episode_step_limit = 20
         self.obs_encoded = deploy_cfg.get('obs_encoded', False)
+        self.image_height = int(os.environ.get("DEBUG_OBS_HEIGHT", "480"))
+        self.image_width = int(os.environ.get("DEBUG_OBS_WIDTH", "640"))
+        if self.image_height <= 0 or self.image_width <= 0:
+            raise ValueError("DEBUG_OBS_HEIGHT and DEBUG_OBS_WIDTH must be positive")
+        self.instruction = os.environ.get("DEBUG_OBS_INSTRUCTION", "language instruction")
+        if not self.instruction.strip():
+            raise ValueError("DEBUG_OBS_INSTRUCTION must be non-empty")
         env_cfg_type = deploy_cfg['env_cfg_type']
         self.robot_action_dim_info = get_robot_action_dim_info(env_cfg_type)
 
@@ -100,7 +107,7 @@ class TestEnv:
                     "shape": (480, 640),
                 },
             },
-            "instruction": "language instruction",
+            "instruction": self.instruction,
             "state": {
                 "mobile": {
                     "base_pose": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],  # x,y,z + quat
@@ -115,6 +122,21 @@ class TestEnv:
             "data_format_version": "v1.0",
             
             "env_idx": env_idx
+        }
+
+        for camera in demo_obs["vision"].values():
+            camera["color"] = np.zeros((self.image_height, self.image_width, 3), dtype=np.uint8)
+            camera["depth"] = np.zeros((self.image_height, self.image_width, 3), dtype=np.uint8)
+            camera["shape"] = (self.image_height, self.image_width)
+        demo_obs["vision"]["cam_wrist"] = {
+            **demo_obs["vision"]["cam_left_wrist"],
+            "color": demo_obs["vision"]["cam_left_wrist"]["color"].copy(),
+            "depth": demo_obs["vision"]["cam_left_wrist"]["depth"].copy(),
+        }
+        demo_obs["vision"]["cam_side"] = {
+            **demo_obs["vision"]["cam_right_wrist"],
+            "color": demo_obs["vision"]["cam_right_wrist"]["color"].copy(),
+            "depth": demo_obs["vision"]["cam_right_wrist"]["depth"].copy(),
         }
 
         state = demo_obs.setdefault("state", {})
@@ -145,11 +167,9 @@ class TestEnv:
     def _encode_obs_colors(obs):
         """Send encoded colors so the server-side decode path gets exercised."""
         vision = obs["vision"]
-        buffer = cv2.imencode(".jpg", vision["cam_head"]["color"])[1].reshape(-1)
-
-        vision["cam_head"]["color"] = buffer                 # 1-D uint8 buffer
-        vision["cam_left_wrist"]["color"] = buffer.tobytes()  # raw bytes
-        # cam_right_wrist stays a plain array, covering the passthrough branch.
+        for index, camera in enumerate(vision.values()):
+            buffer = cv2.imencode(".jpg", camera["color"])[1].reshape(-1)
+            camera["color"] = buffer if index % 2 == 0 else buffer.tobytes()
 
     def get_obs_batch(self, env_idx_list):
         demo_obs_list = [self.get_obs(env_idx) for env_idx in env_idx_list] 

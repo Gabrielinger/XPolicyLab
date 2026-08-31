@@ -1,0 +1,14 @@
+policy_name: Pi_05_Piper_General_Pickup_Native
+protocol: ws
+host: localhost
+port: 6000
+bench_name: null
+task_name: general_pickup_single
+ckpt_name: null
+env_cfg_type: piper_single
+action_type: joint
+eval_batch: false
+seed: 0
+gpu_id: null
+policy_uv_env_path: ../../../../openpi-pi05-pickcube
+train_config_name: pi05_piper_general_pickup_smoke
